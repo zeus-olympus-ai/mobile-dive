@@ -1,0 +1,89 @@
+# Zeus Dive free build: unsigned IPA on a GitHub-hosted macOS runner ($0 path,
+# BUILD-SPEC.md section 4). Produces an unsigned IPA artifact that iloader
+# signs with a free Personal Team at install time. No signing identity, no
+# secrets, no paid services are used anywhere in this workflow.
+name: Build free IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [zeusdive-m1]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Secret scan (must stay clean by construction)
+        run: |
+          brew install gitleaks
+          gitleaks git --redact --verbose .
+
+      - name: Select newest Xcode and record the toolchain
+        run: |
+          ls /Applications | grep -i xcode || true
+          newest=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1)
+          echo "Newest Xcode app: $newest"
+          sudo xcode-select -s "$newest"
+          {
+            echo "runner: $(uname -a)"
+            echo "selected: $newest"
+            xcodebuild -version
+            echo "iOS SDKs:"
+            xcodebuild -showsdks | grep -i ios || true
+            echo "rustc: $(rustc --version 2>/dev/null || echo 'installed below')"
+            echo "required by upstream: Xcode 27.3, iOS 27 SDK, Rust 1.95.0"
+          } | tee build-info.txt
+
+      - name: Install Rust 1.95.0 with the iOS target
+        run: |
+          rustup toolchain install 1.95.0
+          rustup default 1.95.0
+          rustup target add --toolchain 1.95.0 aarch64-apple-ios
+          rustc --version | tee -a build-info.txt
+
+      - name: Cache Cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ runner.os }}-${{ hashFiles('iOS/Vendor/Context/DiveFlight.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Prepare sources and build the Rust core
+        run: FLIGHT_FETCH_LOCKED=1 bash Tools/prepare-free.sh
+
+      - name: Build the app unsigned
+        run: |
+          cd build/TestFlight/src
+          xcodebuild -project ZeusDive.xcodeproj -scheme MobileDive \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath "$GITHUB_WORKSPACE/build/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package the unsigned IPA
+        run: |
+          app=$(find build/DerivedData/Build/Products -name 'MobileDive.app' -type d | head -1)
+          echo "App bundle: $app" | tee -a build-info.txt
+          test -n "$app"
+          rm -rf Payload ZeusDive-unsigned.ipa
+          mkdir Payload
+          cp -R "$app" Payload/
+          zip -qry ZeusDive-unsigned.ipa Payload
+          ls -lh ZeusDive-unsigned.ipa
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZeusDive-unsigned-ipa
+          path: |
+            ZeusDive-unsigned.ipa
+            build-info.txt
+          if-no-files-found: error
