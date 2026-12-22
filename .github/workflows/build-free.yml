@@ -11,7 +11,11 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: macos-latest
+    # xcode-27 image, NOT macos-latest: macos-latest is the macOS 26 image
+    # (Xcode 26.6 max, iOS 26.5 SDK). Upstream requires Xcode 27.3 / iOS 27
+    # SDK, which only the xcode-27 image carries (verified against
+    # actions/runner-images readmes, Dec 22 2026).
+    runs-on: xcode-27
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
